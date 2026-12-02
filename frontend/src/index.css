@@ -1,0 +1,49 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  /* Warm off-white academic light theme */
+  --lab-bg: #f6f4ef;
+  --lab-surface: #fbfaf7;
+  --lab-elevated: #efece4;
+  --lab-border: #ddd7ca;
+  --lab-text: #1c1d21;
+  --lab-muted: #5d606a;
+  --lab-gold: #8c6d2c;
+  --lab-gold-soft: rgba(140, 109, 44, 0.12);
+}
+
+html.dark {
+  /* Deep charcoal primary academic laboratory theme */
+  --lab-bg: #111215;
+  --lab-surface: #17191d;
+  --lab-elevated: #1e2127;
+  --lab-border: #2a2d35;
+  --lab-text: #ebe8e0;
+  --lab-muted: #989ca6;
+  --lab-gold: #c6a760;
+  --lab-gold-soft: rgba(198, 167, 96, 0.12);
+}
+
+body {
+  background-color: var(--lab-bg);
+  color: var(--lab-text);
+  font-family: "Inter", system-ui, -apple-system, sans-serif;
+  margin: 0;
+}
+
+/* Subtle scrollbar aligned with laboratory surfaces */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--lab-bg);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--lab-border);
+  border-radius: 4px;
+}
