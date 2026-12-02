@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 from typing import Any
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     DateTime,
     ForeignKey,
@@ -156,3 +157,44 @@ class Verse(Base):
     edition: Mapped["Edition"] = relationship(back_populates="verses")
     book: Mapped["Book"] = relationship(back_populates="verses")
     chapter: Mapped["Chapter"] = relationship(back_populates="verses")
+    embeddings: Mapped[list["VerseEmbedding"]] = relationship(
+        back_populates="verse", cascade="all, delete-orphan"
+    )
+
+
+class VerseEmbedding(Base):
+    """Dense vector embedding for a verse under a specific embedding model."""
+
+    __tablename__ = "verse_embeddings"
+    __table_args__ = (
+        UniqueConstraint(
+            "verse_id", "model_name", name="uq_verse_embeddings_verse_model"
+        ),
+        Index("ix_verse_embeddings_edition_model", "edition_id", "model_name"),
+        Index("ix_verse_embeddings_book_model", "book_id", "model_name"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    edition_id: Mapped[int] = mapped_column(
+        ForeignKey("editions.id", ondelete="CASCADE"), nullable=False
+    )
+    book_id: Mapped[int] = mapped_column(
+        ForeignKey("books.id", ondelete="CASCADE"), nullable=False
+    )
+    chapter_id: Mapped[int] = mapped_column(
+        ForeignKey("chapters.id", ondelete="CASCADE"), nullable=False
+    )
+    verse_id: Mapped[int] = mapped_column(
+        ForeignKey("verses.id", ondelete="CASCADE"), nullable=False
+    )
+    model_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    dimension: Mapped[int] = mapped_column(Integer, nullable=False, default=384)
+    text_checksum: Mapped[str] = mapped_column(String(64), nullable=False)
+    embedding: Mapped[list[float]] = mapped_column(
+        Vector(384).with_variant(JSON(), "sqlite"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, nullable=False
+    )
+
+    verse: Mapped["Verse"] = relationship(back_populates="embeddings")

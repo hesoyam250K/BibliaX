@@ -1,115 +1,455 @@
-import { useState, type FormEvent } from "react";
-import { BookMarked, Info, Send, Sparkles } from "lucide-react";
-import type { NavSectionId } from "../components/layout/navItems";
+import { useRef, useState, type FormEvent } from "react";
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  BookMarked,
+  Cpu,
+  Database,
+  RefreshCw,
+  Search,
+  Send,
+  Sparkles,
+} from "lucide-react";
+import { apiClient, ApiError } from "../services/api";
+import { useAsyncData } from "../hooks/useAsyncData";
+import type {
+  PassageTarget,
+  RetrievalMode,
+  RetrievedPassage,
+} from "../types/api";
+import { formatNumber } from "../utils/format";
 
 interface AiResearchPageProps {
   editionCode: string;
-  onNavigate: (section: NavSectionId) => void;
+  onOpenPassage: (target: PassageTarget) => void;
 }
 
-interface ChatMessage {
+interface ResearchTurn {
   id: string;
-  role: "user" | "system-notice";
-  content: string;
-  timestamp: string;
+  question: string;
+  mode: "rag" | "search-only";
+  retrievalMode: RetrievalMode;
+  status: "streaming" | "complete" | "error";
+  answer: string;
+  evidence: RetrievedPassage[];
+  citations: string[];
+  unverifiedCitations: string[];
+  analyticsContext: string | null;
+  insufficientEvidence: boolean;
+  provider?: string;
+  model?: string;
+  errorDetail?: string | null;
 }
 
 const EXAMPLE_QUESTIONS = [
-  "Which chapters in Isaiah and Romans use shepherd or light imagery?",
-  "Compare the frequency of 'covenant' across Genesis, Exodus, and Hebrews.",
-  "Summarize the passages in the Psalms that include Selah markers.",
+  "Which passages describe creation with light and darkness?",
+  "What do the Psalms say about a shepherd and quiet waters?",
+  "How many times does 'in the beginning' appear in WEB, and where?",
 ];
 
-export function AiResearchPage({ editionCode, onNavigate }: AiResearchPageProps) {
-  const [input, setInput] = useState("");
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+export function AiResearchPage({
+  editionCode,
+  onOpenPassage,
+}: AiResearchPageProps) {
+  const [questionInput, setQuestionInput] = useState("");
+  const [assistantMode, setAssistantMode] = useState<"rag" | "search-only">("rag");
+  const [retrievalMode, setRetrievalMode] = useState<RetrievalMode>("hybrid");
+  const [bookFilter, setBookFilter] = useState("");
+  const [turns, setTurns] = useState<ResearchTurn[]>([]);
+  const [submitting, setSubmitting] = useState(false);
+  const [indexingMessage, setIndexingMessage] = useState<string | null>(null);
+  const [indexingBusy, setIndexingBusy] = useState(false);
 
-  const handleSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    const trimmed = input.trim();
-    if (!trimmed) return;
+  const abortRef = useRef<AbortController | null>(null);
 
-    const now = new Date().toLocaleTimeString([], {
-      hour: "2-digit",
-      minute: "2-digit",
-    });
+  const aiHealthState = useAsyncData(
+    (signal) => apiClient.getAiHealth(signal),
+    []
+  );
+  const embedStatusState = useAsyncData(
+    (signal) => apiClient.getEmbeddingsStatus(editionCode, signal),
+    [editionCode]
+  );
+  const booksState = useAsyncData(
+    (signal) => apiClient.getBooks({ edition: editionCode, limit: 150 }, signal),
+    [editionCode]
+  );
 
-    const userMsg: ChatMessage = {
-      id: `u-${Date.now()}`,
-      role: "user",
-      content: trimmed,
-      timestamp: now,
-    };
+  const aiHealth = aiHealthState.data;
+  const embedStatus = embedStatusState.data;
+  const books = booksState.data?.items ?? [];
 
-    const noticeMsg: ChatMessage = {
-      id: `s-${Date.now() + 1}`,
-      role: "system-notice",
-      content:
-        "AI Research Assistant is awaiting M5 backend RAG & Ollama integration. No LLM endpoint is active yet, so BibliaX will not generate unverified or simulated answers. You can run exact word, phrase, and book comparisons deterministically in Bible Explorer or Analytics today.",
-      timestamp: now,
-    };
-
-    setMessages((prev) => [...prev, userMsg, noticeMsg]);
-    setInput("");
+  const handleGenerateEmbeddings = async () => {
+    setIndexingBusy(true);
+    setIndexingMessage(null);
+    try {
+      const report = await apiClient.generateEmbeddings({
+        edition: editionCode,
+        batch_size: 128,
+      });
+      setIndexingMessage(
+        `Indexed ${formatNumber(report.embedded_new)} new verses (${formatNumber(
+          report.skipped_existing
+        )} already embedded) in ${report.duration_seconds}s.`
+      );
+      embedStatusState.reload();
+    } catch (err) {
+      setIndexingMessage(
+        err instanceof ApiError
+          ? err.detail
+          : "Failed to run embedding generation."
+      );
+    } finally {
+      setIndexingBusy(false);
+    }
   };
 
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = questionInput.trim();
+    if (!trimmed || submitting) return;
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    const turnId = `turn-${Date.now()}`;
+    const initialTurn: ResearchTurn = {
+      id: turnId,
+      question: trimmed,
+      mode: assistantMode,
+      retrievalMode,
+      status: "streaming",
+      answer: "",
+      evidence: [],
+      citations: [],
+      unverifiedCitations: [],
+      analyticsContext: null,
+      insufficientEvidence: false,
+    };
+
+    setTurns((prev) => [...prev, initialTurn]);
+    setQuestionInput("");
+    setSubmitting(true);
+
+    const updateTurn = (updater: (t: ResearchTurn) => ResearchTurn) => {
+      setTurns((prev) => prev.map((t) => (t.id === turnId ? updater(t) : t)));
+    };
+
+    if (assistantMode === "search-only") {
+      try {
+        const res = await apiClient.semanticSearch(
+          {
+            q: trimmed,
+            edition: editionCode,
+            book_code: bookFilter || undefined,
+            mode: retrievalMode,
+            limit: 10,
+          },
+          controller.signal
+        );
+        updateTurn((t) => ({
+          ...t,
+          status: "complete",
+          evidence: res.items,
+          insufficientEvidence: res.items.length === 0,
+          answer:
+            res.items.length === 0
+              ? `No matching passages retrieved in ${editionCode}.`
+              : `Retrieved ${res.total} ranked passages using ${res.mode} retrieval.`,
+        }));
+      } catch (err) {
+        if (!(err instanceof DOMException && err.name === "AbortError")) {
+          updateTurn((t) => ({
+            ...t,
+            status: "error",
+            errorDetail:
+              err instanceof ApiError ? err.detail : "Retrieval failed.",
+          }));
+        }
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    try {
+      await apiClient.streamAskAi(
+        {
+          question: trimmed,
+          edition: editionCode,
+          book_code: bookFilter || undefined,
+          mode: retrievalMode,
+          top_k: 8,
+        },
+        {
+          onEvidence: (payload) => {
+            updateTurn((t) => ({
+              ...t,
+              provider: payload.provider,
+              model: payload.model,
+              analyticsContext: payload.analytics_context,
+              evidence: payload.evidence,
+            }));
+          },
+          onToken: (text) => {
+            updateTurn((t) => ({
+              ...t,
+              answer: t.answer + text,
+            }));
+          },
+          onDone: (payload) => {
+            updateTurn((t) => ({
+              ...t,
+              status: "complete",
+              insufficientEvidence: payload.insufficient_evidence,
+              citations: payload.citations,
+              unverifiedCitations: payload.unverified_citations,
+            }));
+          },
+          onError: (detail) => {
+            updateTurn((t) => ({
+              ...t,
+              status: "error",
+              errorDetail: detail,
+            }));
+          },
+        },
+        controller.signal
+      );
+    } catch (err) {
+      if (!(err instanceof DOMException && err.name === "AbortError")) {
+        updateTurn((t) => ({
+          ...t,
+          status: "error",
+          errorDetail:
+            err instanceof Error ? err.message : "Streaming request failed.",
+        }));
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const renderPassageCard = (p: RetrievedPassage) => (
+    <div
+      key={p.verse_id}
+      className="border border-lab-border bg-lab-bg rounded p-3 space-y-1.5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <button
+          type="button"
+          onClick={() =>
+            onOpenPassage({
+              editionCode: p.edition_code,
+              bookCode: p.book_code,
+              chapter: p.chapter_number,
+              verseLabel: p.verse_label,
+            })
+          }
+          className="inline-flex items-center gap-1 font-mono font-medium text-lab-gold hover:underline"
+        >
+          {p.citation}
+          <ArrowUpRight className="h-3 w-3" />
+        </button>
+
+        <div className="flex items-center gap-2 font-mono text-[10px] text-lab-muted">
+          <span className="px-1.5 py-0.5 rounded border border-lab-border bg-lab-surface uppercase">
+            {p.match_type}
+          </span>
+          {p.semantic_score !== null && (
+            <span>sim {p.semantic_score.toFixed(3)}</span>
+          )}
+          {p.lexical_score !== null && (
+            <span>fts {p.lexical_score.toFixed(3)}</span>
+          )}
+        </div>
+      </div>
+      <p className="font-serif text-sm leading-relaxed text-lab-text">
+        {p.text_display}
+      </p>
+    </div>
+  );
+
   return (
-    <div className="space-y-5 max-w-4xl mx-auto">
-      {/* Honest M5 Readiness Notice */}
-      <div className="border border-lab-gold/40 bg-lab-gold-soft rounded-md p-4 flex items-start gap-3">
-        <Info className="h-4 w-4 text-lab-gold shrink-0 mt-0.5" />
-        <div className="text-xs sm:text-sm space-y-1">
-          <p className="font-medium text-lab-text">
-            AI Research Assistant — Staged for Milestone M5 (RAG + Ollama)
-          </p>
-          <p className="text-lab-muted">
-            Per BibliaX AI rules, the assistant will route statistical questions to SQL/Python
-            and semantic queries to <span className="font-mono">pgvector</span> RAG with
-            strict citation verification. Backend AI endpoints are not active in M4.
-          </p>
+    <div className="space-y-5 max-w-5xl mx-auto">
+      {/* Live AI Provider & Embedding Status Bar */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="border border-lab-border bg-lab-surface rounded-md p-4 space-y-2">
+          <div className="flex items-center justify-between text-xs">
+            <div className="flex items-center gap-2 font-semibold text-lab-text">
+              <Cpu className="h-4 w-4 text-lab-gold" />
+              Model Provider
+            </div>
+            <button
+              type="button"
+              onClick={aiHealthState.reload}
+              aria-label="Refresh AI provider health"
+              className="text-lab-muted hover:text-lab-text"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          {aiHealth ? (
+            <div className="space-y-1 text-xs">
+              <div className="flex items-center gap-2 font-mono">
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    aiHealth.available && aiHealth.model_installed
+                      ? "bg-emerald-500"
+                      : "bg-amber-500"
+                  }`}
+                />
+                <span className="text-lab-text">
+                  {aiHealth.provider} · {aiHealth.model}
+                </span>
+              </div>
+              <p className="text-lab-muted">
+                {aiHealth.detail
+                  ? aiHealth.detail
+                  : `Connected at ${aiHealth.base_url}`}
+              </p>
+            </div>
+          ) : (
+            <p className="text-xs text-lab-muted">
+              {aiHealthState.error ?? "Checking Ollama provider status..."}
+            </p>
+          )}
+        </div>
+
+        <div className="border border-lab-border bg-lab-surface rounded-md p-4 space-y-2">
+          <div className="flex items-center justify-between text-xs">
+            <div className="flex items-center gap-2 font-semibold text-lab-text">
+              <Database className="h-4 w-4 text-lab-gold" />
+              Vector Index ({editionCode})
+            </div>
+            {embedStatus && embedStatus.coverage_percent < 100 && (
+              <button
+                type="button"
+                disabled={indexingBusy}
+                onClick={handleGenerateEmbeddings}
+                className="px-2.5 py-1 text-[11px] font-medium rounded border border-lab-gold/60 bg-lab-gold-soft text-lab-text hover:bg-lab-gold/20 disabled:opacity-40"
+              >
+                {indexingBusy ? "Indexing..." : "Index Verses"}
+              </button>
+            )}
+          </div>
+          {embedStatus ? (
+            <div className="space-y-1 text-xs">
+              <div className="flex items-center justify-between font-mono text-lab-text">
+                <span>
+                  {formatNumber(embedStatus.embedded_verses)} /{" "}
+                  {formatNumber(embedStatus.embeddable_verses)} verses
+                </span>
+                <span className="text-lab-gold">
+                  {embedStatus.coverage_percent.toFixed(1)}%
+                </span>
+              </div>
+              <p className="text-lab-muted font-mono text-[11px] truncate">
+                {embedStatus.model_name} ({embedStatus.dimension}-dim pgvector)
+              </p>
+            </div>
+          ) : (
+            <p className="text-xs text-lab-muted">
+              {embedStatusState.error ?? "Checking pgvector coverage..."}
+            </p>
+          )}
+          {indexingMessage && (
+            <p className="text-[11px] text-lab-gold">{indexingMessage}</p>
+          )}
         </div>
       </div>
 
-      {/* Chat Workspace */}
-      <section className="border border-lab-border bg-lab-surface rounded-md flex flex-col min-h-[460px]">
-        {/* Header */}
-        <div className="px-5 py-3.5 border-b border-lab-border flex items-center justify-between text-xs">
+      {/* Chat & Evidence Workspace */}
+      <section className="border border-lab-border bg-lab-surface rounded-md flex flex-col min-h-[500px]">
+        {/* Toolbar */}
+        <div className="px-5 py-3 border-b border-lab-border flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex items-center gap-2">
             <Sparkles className="h-4 w-4 text-lab-gold" />
             <span className="font-semibold text-lab-text">
-              Research Query Workspace
+              Grounded Research Assistant
             </span>
           </div>
-          <span className="font-mono text-lab-muted">
-            Corpus: {editionCode} · Status: Awaiting M5
-          </span>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded border border-lab-border overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setAssistantMode("rag")}
+                className={`px-2.5 py-1 transition-colors ${
+                  assistantMode === "rag"
+                    ? "bg-lab-gold-soft text-lab-text font-medium"
+                    : "text-lab-muted hover:text-lab-text"
+                }`}
+              >
+                AI + Evidence
+              </button>
+              <button
+                type="button"
+                onClick={() => setAssistantMode("search-only")}
+                className={`px-2.5 py-1 border-l border-lab-border transition-colors ${
+                  assistantMode === "search-only"
+                    ? "bg-lab-gold-soft text-lab-text font-medium"
+                    : "text-lab-muted hover:text-lab-text"
+                }`}
+              >
+                Retrieval Only
+              </button>
+            </div>
+
+            <select
+              aria-label="Retrieval mode"
+              value={retrievalMode}
+              onChange={(e) => setRetrievalMode(e.target.value as RetrievalMode)}
+              className="bg-lab-bg border border-lab-border rounded px-2 py-1 text-xs text-lab-text"
+            >
+              <option value="hybrid">Hybrid (Vector + FTS)</option>
+              <option value="semantic">Semantic (pgvector)</option>
+              <option value="lexical">Lexical (FTS)</option>
+            </select>
+
+            <select
+              aria-label="Filter by book"
+              value={bookFilter}
+              onChange={(e) => setBookFilter(e.target.value)}
+              className="bg-lab-bg border border-lab-border rounded px-2 py-1 text-xs text-lab-text max-w-[140px]"
+            >
+              <option value="">All {editionCode} Books</option>
+              {books.map((b) => (
+                <option key={b.id} value={b.code}>
+                  {b.name} ({b.code})
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
 
-        {/* Message Thread / Welcome State */}
-        <div className="flex-1 p-5 space-y-4 overflow-y-auto">
-          {messages.length === 0 ? (
+        {/* Conversation Area */}
+        <div className="flex-1 p-5 space-y-6 overflow-y-auto">
+          {turns.length === 0 ? (
             <div className="space-y-6 py-4">
-              <div className="space-y-2 max-w-xl">
+              <div className="space-y-2 max-w-2xl">
                 <h2 className="text-lg font-serif font-semibold text-lab-text">
                   Evidence-Grounded Biblical Research
                 </h2>
                 <p className="text-xs sm:text-sm text-lab-muted leading-relaxed">
-                  Once M5 is connected, questions entered here will return descriptive,
-                  non-doctrinal answers backed by exact biblical references and verified
-                  Python analytics.
+                  Questions retrieve supporting passages from PostgreSQL (pgvector +
+                  full-text search) before generating an objective textual synthesis.
+                  Generated explanations are strictly separated from verbatim source
+                  scripture.
                 </p>
               </div>
 
               <div className="space-y-2">
                 <div className="text-[11px] uppercase tracking-wider font-medium text-lab-muted">
-                  Example Research Prompts
+                  Example Research Queries
                 </div>
                 <div className="grid grid-cols-1 gap-2">
                   {EXAMPLE_QUESTIONS.map((q) => (
                     <button
                       key={q}
                       type="button"
-                      onClick={() => setInput(q)}
+                      onClick={() => setQuestionInput(q)}
                       className="text-left text-xs sm:text-sm px-3.5 py-2.5 rounded border border-lab-border bg-lab-bg hover:border-lab-gold/60 text-lab-text transition-colors"
                     >
                       &ldquo;{q}&rdquo;
@@ -117,51 +457,103 @@ export function AiResearchPage({ editionCode, onNavigate }: AiResearchPageProps)
                   ))}
                 </div>
               </div>
-
-              {/* Citation Design Preview */}
-              <div className="border border-lab-border bg-lab-bg rounded p-4 space-y-2">
-                <div className="flex items-center gap-2 text-[11px] uppercase tracking-wider text-lab-gold font-mono">
-                  <BookMarked className="h-3.5 w-3.5" />
-                  Citation Format Specification
-                </div>
-                <p className="text-xs text-lab-muted">
-                  Every future assistant claim will cite retrieved passages in the form{" "}
-                  <span className="font-mono text-lab-text">[WEB | Genesis 1:1]</span> or
-                  deterministic tool output scope without fabricating statistics.
-                </p>
-              </div>
             </div>
           ) : (
-            messages.map((m) => (
-              <div
-                key={m.id}
-                className={`rounded-md p-3.5 text-sm border ${
-                  m.role === "user"
-                    ? "bg-lab-elevated border-lab-border ml-auto max-w-[85%]"
-                    : "bg-lab-bg border-lab-gold/30 max-w-[90%]"
-                }`}
-              >
-                <div className="flex items-center justify-between text-[10px] font-mono uppercase text-lab-muted mb-1">
-                  <span>{m.role === "user" ? "Researcher" : "System Status"}</span>
-                  <span>{m.timestamp}</span>
+            turns.map((turn) => (
+              <div key={turn.id} className="space-y-3 border-b border-lab-border pb-6 last:border-b-0">
+                {/* User Prompt */}
+                <div className="bg-lab-elevated border border-lab-border rounded-md px-4 py-3 ml-auto max-w-[85%]">
+                  <div className="text-[10px] font-mono uppercase text-lab-muted mb-1">
+                    Research Query · {editionCode} · {turn.retrievalMode}
+                  </div>
+                  <p className="text-sm text-lab-text">{turn.question}</p>
                 </div>
-                <p className="text-lab-text leading-relaxed">{m.content}</p>
-                {m.role === "system-notice" && (
-                  <div className="mt-2.5 flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={() => onNavigate("explorer")}
-                      className="text-xs text-lab-gold hover:underline"
-                    >
-                      Search in Bible Explorer →
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onNavigate("analytics")}
-                      className="text-xs text-lab-gold hover:underline"
-                    >
-                      Run Analytics Query →
-                    </button>
+
+                {/* Generated Explanation Panel */}
+                <div className="border border-lab-border bg-lab-bg rounded-md p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-lab-muted">
+                    <span className="text-lab-gold uppercase">
+                      {turn.mode === "search-only"
+                        ? "Retrieval Summary"
+                        : "Generated Explanation (Grounded)"}
+                    </span>
+                    {turn.model && (
+                      <span>
+                        {turn.provider} · {turn.model}
+                      </span>
+                    )}
+                  </div>
+
+                  {turn.analyticsContext && (
+                    <div className="text-xs font-mono bg-lab-surface border border-lab-border rounded px-3 py-2 text-lab-text">
+                      Deterministic check: {turn.analyticsContext}
+                    </div>
+                  )}
+
+                  {turn.status === "error" && turn.errorDetail && (
+                    <div className="flex items-start gap-2 text-xs border border-amber-500/40 bg-amber-500/10 rounded p-3 text-lab-text">
+                      <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+                      <div>
+                        <p className="font-medium">Generation unavailable</p>
+                        <p className="text-lab-muted mt-0.5">{turn.errorDetail}</p>
+                      </div>
+                    </div>
+                  )}
+
+                  {turn.answer ? (
+                    <div className="text-sm leading-relaxed text-lab-text whitespace-pre-wrap">
+                      {turn.answer}
+                    </div>
+                  ) : turn.status === "streaming" ? (
+                    <p className="text-xs text-lab-muted animate-pulse">
+                      Retrieving passages and generating response...
+                    </p>
+                  ) : null}
+
+                  {turn.citations.length > 0 && (
+                    <div className="pt-2 border-t border-lab-border flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] text-lab-muted mr-1 inline-flex items-center gap-1">
+                        <BookMarked className="h-3 w-3 text-lab-gold" />
+                        Verified citations:
+                      </span>
+                      {turn.citations.map((cit) => {
+                        const matched = turn.evidence.find(
+                          (e) => e.citation === cit
+                        );
+                        return (
+                          <button
+                            key={cit}
+                            type="button"
+                            disabled={!matched}
+                            onClick={() =>
+                              matched &&
+                              onOpenPassage({
+                                editionCode: matched.edition_code,
+                                bookCode: matched.book_code,
+                                chapter: matched.chapter_number,
+                                verseLabel: matched.verse_label,
+                              })
+                            }
+                            className="font-mono text-[11px] px-2 py-0.5 rounded border border-lab-gold/40 bg-lab-gold-soft text-lab-gold hover:bg-lab-gold/20"
+                          >
+                            {cit}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Retrieved Passage Evidence Panel (Separated from AI Prose) */}
+                {turn.evidence.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-[11px] uppercase tracking-wider font-medium text-lab-muted flex items-center gap-2">
+                      <Search className="h-3.5 w-3.5 text-lab-gold" />
+                      Retrieved Source Scripture ({turn.evidence.length} passages)
+                    </div>
+                    <div className="grid grid-cols-1 gap-2">
+                      {turn.evidence.map(renderPassageCard)}
+                    </div>
                   </div>
                 )}
               </div>
@@ -176,19 +568,23 @@ export function AiResearchPage({ editionCode, onNavigate }: AiResearchPageProps)
         >
           <input
             type="text"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            placeholder="Ask a research question (e.g. compare terminology or locate passages)..."
+            value={questionInput}
+            onChange={(e) => setQuestionInput(e.target.value)}
+            placeholder={
+              assistantMode === "rag"
+                ? "Ask a textual research question..."
+                : "Search passages by meaning or keywords..."
+            }
             aria-label="Research question input"
             className="flex-1 bg-lab-bg border border-lab-border focus:border-lab-gold rounded px-3.5 py-2 text-sm text-lab-text placeholder:text-lab-muted/70 focus:outline-none"
           />
           <button
             type="submit"
-            disabled={!input.trim()}
+            disabled={submitting || !questionInput.trim()}
             className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded border border-lab-gold/60 bg-lab-gold-soft text-lab-text hover:bg-lab-gold/20 disabled:opacity-40 transition-colors"
           >
             <Send className="h-3.5 w-3.5" />
-            Submit
+            {submitting ? "Working..." : assistantMode === "rag" ? "Ask" : "Search"}
           </button>
         </form>
       </section>

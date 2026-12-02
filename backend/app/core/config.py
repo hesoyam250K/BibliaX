@@ -29,6 +29,18 @@ class Settings(BaseSettings):
     data_processed_dir: str = str(ROOT_DIR / "data" / "processed")
     default_edition: str = "WEB"
 
+    # Embeddings & Retrieval
+    embedding_model: str = "BAAI/bge-small-en-v1.5"
+    embedding_dimension: int = 384
+    embedding_batch_size: int = 128
+    rag_default_top_k: int = 8
+
+    # AI Provider (Ollama Local Default)
+    ai_provider: str = "ollama"
+    ollama_base_url: str = "http://localhost:11434"
+    ollama_model: str = "llama3.2"
+    ollama_timeout_seconds: float = 60.0
+
     @property
     def resolved_data_raw_dir(self) -> Path:
         p = Path(self.data_raw_dir)

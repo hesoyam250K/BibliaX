@@ -1,4 +1,6 @@
 import type {
+  AiAskResponse,
+  AiHealthResponse,
   AnalyticsOverviewResponse,
   BookComparisonResponse,
   BookDetailResponse,
@@ -6,8 +8,13 @@ import type {
   BookStatisticsListResponse,
   ChapterStatisticsListResponse,
   EditionListResponse,
+  EmbeddingGenerateResponse,
+  EmbeddingStatusResponse,
   HealthResponse,
   PhraseAnalysisResponse,
+  RetrievalMode,
+  RetrievedPassage,
+  SemanticSearchResponse,
   VerseListResponse,
   VocabularyResponse,
   WordFrequencyResponse,
@@ -246,5 +253,164 @@ export const apiClient = {
     signal?: AbortSignal
   ): Promise<PhraseAnalysisResponse> {
     return requestJson<PhraseAnalysisResponse>("/analytics/phrases", params, signal);
+  },
+
+  getAiHealth(signal?: AbortSignal): Promise<AiHealthResponse> {
+    return requestJson<AiHealthResponse>("/ai/health", undefined, signal);
+  },
+
+  getEmbeddingsStatus(
+    edition?: string,
+    signal?: AbortSignal
+  ): Promise<EmbeddingStatusResponse> {
+    return requestJson<EmbeddingStatusResponse>(
+      "/embeddings/status",
+      { edition },
+      signal
+    );
+  },
+
+  async generateEmbeddings(params: {
+    edition?: string;
+    batch_size?: number;
+    max_verses?: number;
+  }): Promise<EmbeddingGenerateResponse> {
+    const resp = await fetch(`${API_BASE_URL}/embeddings/generate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(params),
+    });
+    if (!resp.ok) {
+      let detail = `Embedding generation failed (${resp.status})`;
+      try {
+        const body = (await resp.json()) as { detail?: string };
+        if (body?.detail) detail = body.detail;
+      } catch {
+        // fallback
+      }
+      throw new ApiError(resp.status, detail);
+    }
+    return (await resp.json()) as EmbeddingGenerateResponse;
+  },
+
+  semanticSearch(
+    params: {
+      q: string;
+      edition?: string;
+      book_code?: string;
+      chapter?: number;
+      mode?: RetrievalMode;
+      limit?: number;
+    },
+    signal?: AbortSignal
+  ): Promise<SemanticSearchResponse> {
+    return requestJson<SemanticSearchResponse>("/search/semantic", params, signal);
+  },
+
+  async askAi(params: {
+    question: string;
+    edition?: string;
+    book_code?: string;
+    chapter?: number;
+    mode?: RetrievalMode;
+    top_k?: number;
+  }): Promise<AiAskResponse> {
+    const resp = await fetch(`${API_BASE_URL}/ai/ask`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(params),
+    });
+    if (!resp.ok) {
+      let detail = `AI request failed (${resp.status})`;
+      try {
+        const body = (await resp.json()) as { detail?: string };
+        if (body?.detail) detail = body.detail;
+      } catch {
+        // fallback
+      }
+      throw new ApiError(resp.status, detail);
+    }
+    return (await resp.json()) as AiAskResponse;
+  },
+
+  async streamAskAi(
+    params: {
+      question: string;
+      edition?: string;
+      book_code?: string;
+      chapter?: number;
+      mode?: RetrievalMode;
+      top_k?: number;
+    },
+    handlers: {
+      onEvidence: (payload: {
+        edition_code: string;
+        provider: string;
+        model: string;
+        analytics_context: string | null;
+        evidence: RetrievedPassage[];
+      }) => void;
+      onToken: (text: string) => void;
+      onDone: (payload: {
+        insufficient_evidence: boolean;
+        citations: string[];
+        unverified_citations: string[];
+      }) => void;
+      onError: (detail: string) => void;
+    },
+    signal?: AbortSignal
+  ): Promise<void> {
+    let resp: Response;
+    try {
+      resp = await fetch(`${API_BASE_URL}/ai/ask/stream`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+        },
+        body: JSON.stringify(params),
+        signal,
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") throw err;
+      handlers.onError(`Unable to reach BibliaX API at ${API_BASE_URL}.`);
+      return;
+    }
+
+    if (!resp.ok || !resp.body) {
+      handlers.onError(`Streaming failed (${resp.status}).`);
+      return;
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      const frames = buffer.split("\n\n");
+      buffer = frames.pop() ?? "";
+
+      for (const frame of frames) {
+        let eventName = "message";
+        const dataLines: string[] = [];
+        for (const line of frame.split("\n")) {
+          if (line.startsWith("event:")) {
+            eventName = line.slice(6).trim();
+          } else if (line.startsWith("data:")) {
+            dataLines.push(line.slice(5).trim());
+          }
+        }
+        if (dataLines.length === 0) continue;
+        const parsed = JSON.parse(dataLines.join("\n"));
+        if (eventName === "evidence") handlers.onEvidence(parsed);
+        else if (eventName === "token") handlers.onToken(parsed.text ?? "");
+        else if (eventName === "done") handlers.onDone(parsed);
+        else if (eventName === "error") handlers.onError(parsed.detail ?? "Unknown error");
+      }
+    }
   },
 };

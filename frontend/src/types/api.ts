@@ -287,10 +287,92 @@ export interface PhraseAnalysisResponse {
   query_phrase: string;
   normalized_tokens: string[];
   total_occurrences: number;
-  matching_verses_count: intOrNumber;
+  matching_verses_count: number;
   limit: number;
   offset: number;
   items: PhraseMatchItem[];
 }
 
-type intOrNumber = number;
+export type RetrievalMode = "hybrid" | "semantic" | "lexical";
+
+export interface RetrievedPassage {
+  verse_id: number;
+  edition_code: string;
+  book_id: number;
+  book_code: string;
+  book_name: string;
+  chapter_number: number;
+  verse_number: number;
+  verse_label: string;
+  canonical_order: number;
+  text_display: string;
+  text_clean: string;
+  semantic_score: number | null;
+  lexical_score: number | null;
+  combined_score: number;
+  match_type: RetrievalMode;
+  citation: string;
+}
+
+export interface SemanticSearchResponse {
+  query: string;
+  edition_code: string;
+  book_code: string | null;
+  chapter: number | null;
+  mode: RetrievalMode;
+  total: number;
+  items: RetrievedPassage[];
+}
+
+export interface EmbeddingStatusResponse {
+  edition_code: string;
+  model_name: string;
+  dimension: number;
+  total_verses: number;
+  embeddable_verses: number;
+  embedded_verses: number;
+  coverage_percent: number;
+}
+
+export interface EmbeddingGenerateResponse {
+  edition_code: string;
+  model_name: string;
+  dimension: number;
+  total_verses: number;
+  embeddable_verses: number;
+  embedded_new: number;
+  updated_existing: number;
+  skipped_existing: number;
+  skipped_empty: number;
+  duration_seconds: number;
+}
+
+export interface AiHealthResponse {
+  provider: string;
+  base_url: string;
+  model: string;
+  available: boolean;
+  model_installed: boolean;
+  available_models: string[];
+  detail: string | null;
+}
+
+export interface AiAskResponse {
+  question: string;
+  edition_code: string;
+  answer: string;
+  evidence: RetrievedPassage[];
+  citations: RetrievedPassage[];
+  unverified_citations: string[];
+  analytics_context: string | null;
+  insufficient_evidence: boolean;
+  provider: string;
+  model: string;
+}
+
+export interface PassageTarget {
+  editionCode?: string;
+  bookCode: string;
+  chapter: number;
+  verseLabel?: string;
+}

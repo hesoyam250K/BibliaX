@@ -10,11 +10,13 @@ import { AnalyticsPage } from "./pages/AnalyticsPage";
 import { ConnectionsPage } from "./pages/ConnectionsPage";
 import { AiResearchPage } from "./pages/AiResearchPage";
 import { LibraryPage } from "./pages/LibraryPage";
+import type { PassageTarget } from "./types/api";
 
 export function App() {
   const { theme, toggleTheme } = useTheme();
   const [activeSection, setActiveSection] = useState<NavSectionId>("overview");
   const [selectedEdition, setSelectedEdition] = useState<string>("WEB");
+  const [explorerTarget, setExplorerTarget] = useState<PassageTarget | null>(null);
 
   const healthState = useAsyncData((signal) => apiClient.getHealth(signal), []);
   const editionsState = useAsyncData(
@@ -29,6 +31,14 @@ export function App() {
       setSelectedEdition(editions[0].code);
     }
   }, [editions, selectedEdition]);
+
+  const handleOpenPassageInExplorer = (target: PassageTarget) => {
+    if (target.editionCode && target.editionCode !== selectedEdition) {
+      setSelectedEdition(target.editionCode);
+    }
+    setExplorerTarget(target);
+    setActiveSection("explorer");
+  };
 
   return (
     <AppShell
@@ -45,7 +55,11 @@ export function App() {
         <OverviewPage editionCode={selectedEdition} onNavigate={setActiveSection} />
       )}
       {activeSection === "explorer" && (
-        <BibleExplorerPage editionCode={selectedEdition} />
+        <BibleExplorerPage
+          editionCode={selectedEdition}
+          targetPassage={explorerTarget}
+          onClearTarget={() => setExplorerTarget(null)}
+        />
       )}
       {activeSection === "analytics" && (
         <AnalyticsPage editionCode={selectedEdition} />
@@ -54,7 +68,10 @@ export function App() {
         <ConnectionsPage editionCode={selectedEdition} />
       )}
       {activeSection === "ai-research" && (
-        <AiResearchPage editionCode={selectedEdition} onNavigate={setActiveSection} />
+        <AiResearchPage
+          editionCode={selectedEdition}
+          onOpenPassage={handleOpenPassageInExplorer}
+        />
       )}
       {activeSection === "library" && (
         <LibraryPage

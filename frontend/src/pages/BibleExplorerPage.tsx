@@ -6,18 +6,38 @@ import { ErrorBanner } from "../components/common/ErrorBanner";
 import { Skeleton } from "../components/common/Skeleton";
 import { ReaderColumn } from "../components/explorer/ReaderColumn";
 import { PhraseSearchPanel } from "../components/explorer/PhraseSearchPanel";
-import type { BookSummary } from "../types/api";
+import type { BookSummary, PassageTarget } from "../types/api";
 
 interface BibleExplorerPageProps {
   editionCode: string;
+  targetPassage?: PassageTarget | null;
+  onClearTarget?: () => void;
 }
 
-export function BibleExplorerPage({ editionCode }: BibleExplorerPageProps) {
+export function BibleExplorerPage({
+  editionCode,
+  targetPassage,
+  onClearTarget,
+}: BibleExplorerPageProps) {
   const [sectionFilter, setSectionFilter] = useState<"ALL" | "OT" | "NT" | "DC">("ALL");
   const [bookSearch, setBookSearch] = useState("");
-  const [selectedBookCode, setSelectedBookCode] = useState<string>("GEN");
-  const [selectedChapter, setSelectedChapter] = useState<number>(1);
-  const [highlightVerseLabel, setHighlightVerseLabel] = useState<string | null>(null);
+  const [selectedBookCode, setSelectedBookCode] = useState<string>(
+    targetPassage?.bookCode ?? "GEN"
+  );
+  const [selectedChapter, setSelectedChapter] = useState<number>(
+    targetPassage?.chapter ?? 1
+  );
+  const [highlightVerseLabel, setHighlightVerseLabel] = useState<string | null>(
+    targetPassage?.verseLabel ?? null
+  );
+
+  useEffect(() => {
+    if (!targetPassage) return;
+    setSelectedBookCode(targetPassage.bookCode);
+    setSelectedChapter(targetPassage.chapter);
+    setHighlightVerseLabel(targetPassage.verseLabel ?? null);
+    onClearTarget?.();
+  }, [targetPassage, onClearTarget]);
 
   const booksState = useAsyncData(
     (signal) => apiClient.getBooks({ edition: editionCode, limit: 150 }, signal),
