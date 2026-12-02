@@ -11,8 +11,8 @@ _CHAPTER_RE = re.compile(r"^\\c\s+(\S+)(?:\s+(.*))?$")
 
 _FOOTNOTE_RE = re.compile(r"\\fe?\s+.*?\\fe?\*", re.DOTALL)
 _XREF_RE = re.compile(r"\\x\s+.*?\\x\*", re.DOTALL)
-_WORD_ATTR_RE = re.compile(r"\\w\s+([^|\\]*)\|[^\\]*\\w\*")
-_WORD_PLAIN_RE = re.compile(r"\\w\s+([^\\]*)\\w\*")
+_WORD_ATTR_RE = re.compile(r"\\\+?w\s+([^|\\]*)\|[^\\]*\\\+?w\*")
+_WORD_PLAIN_RE = re.compile(r"\\\+?w\s+([^\\]*)\\\+?w\*")
 _INLINE_WRAPPER_RE = re.compile(r"\\\+?[a-zA-Z0-9]+\*?")
 
 _PARAGRAPH_BREAK_MARKERS = frozenset(

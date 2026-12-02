@@ -29,7 +29,7 @@ def test_usfm_parser_preserves_display_clean_and_metadata(tmp_path: Path):
                 r"\d A Psalm by David.",
                 r"\q1",
                 r'\v 1 \w Yahweh|strong="H3068"\w*, how\f + \fr 3:1 \ft Note \+wh word\+wh*.\f*',
-                r'\q2 \wj \w blessed|strong="H0835"\w*!\wj*\x + \xo 3:1 \xt Gen 1:1\x*',
+                r'\q2 \wj \+w blessed|strong="H0835"\+w*!\wj*\x + \xo 3:1 \xt Gen 1:1\x*',
                 r"\v 2-3 Combined verse text.",
             ]
         ),
@@ -106,6 +106,12 @@ def test_real_web_usfm_corpus_parsing_integrity():
     assert books[-1].code == "REV"
     assert sum(len(b.chapters) for b in books) == 1402
     assert sum(len(c.verses) for b in books for c in b.chapters) == 38058
+    assert all(
+        "strong=" not in v.text_clean and "|" not in v.text_clean
+        for b in books
+        for c in b.chapters
+        for v in c.verses
+    )
 
     # Verify Psalm 151 published chapter label (\cp 151) & Sirach range label preserved
     ps2 = next(b for b in books if b.code == "PS2")
