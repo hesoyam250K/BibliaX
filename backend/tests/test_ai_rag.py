@@ -165,15 +165,38 @@ def test_rag_prompt_and_citation_verification(ai_api_env):
     msgs = build_rag_messages("creation and light", passages, edition_code="WEB")
     assert len(msgs) == 2
     assert "[WEB | Genesis 1:1]" in msgs[1].content
-    assert "match=" in msgs[1].content
+    assert "[hybrid]" in msgs[1].content
 
     check = verify_citations(
-        "Cited [WEB | Genesis 1:1] and fabricated [WEB | Revelation 22:99].",
+        "Cited [WEB | Genesis 1:1, 3] and Genesis 1:3 and fabricated [WEB | Revelation 22:99].",
         passages,
     )
-    assert len(check.verified_passages) == 1
-    assert check.verified_passages[0].verse_label == "1"
+    assert len(check.verified_passages) == 2
+    assert {p.verse_label for p in check.verified_passages} == {"1", "3"}
     assert check.unverified_citations == ["[WEB | Revelation 22:99]"]
+
+
+@pytest.mark.anyio
+async def test_greeting_and_insufficient_retrieval_guardrails(ai_api_env):
+    SessionCls, embedder = ai_api_env
+    service = ResearchAssistantService(provider=FakeOfflineProvider(), embedder=embedder)
+    with SessionCls() as db:
+        # Greeting returns immediately even when Ollama is offline
+        greet = await service.ask(db, question="Hello, how are you?", edition_code="WEB")
+        assert greet.insufficient_evidence is False
+        assert greet.evidence == []
+        assert greet.provider == "bibliax-router"
+        assert "Genesis 1:1-3" in greet.answer
+
+        # Out-of-corpus query triggers insufficient evidence without calling LLM
+        out = await service.ask(
+            db,
+            question="Explain quantum computing and Python 3.14.",
+            edition_code="WEB",
+        )
+        assert out.insufficient_evidence is True
+        assert out.evidence == []
+        assert "Insufficient retrieved evidence" in out.answer
 
 
 @pytest.mark.anyio

@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight, Info } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { BookDetailResponse, ChapterSummary, VerseItem } from "../../types/api";
 import { cleanFootnotePreview } from "../../utils/format";
 
@@ -21,6 +21,14 @@ export function ReaderColumn({
   onSelectChapter,
 }: ReaderColumnProps) {
   const [showNotes, setShowNotes] = useState(false);
+
+  useEffect(() => {
+    if (loading || !highlightVerseLabel) return;
+    const el = document.getElementById(`verse-${highlightVerseLabel}`);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [loading, highlightVerseLabel, verses]);
 
   if (!book || !chapter) {
     return (

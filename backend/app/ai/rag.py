@@ -13,6 +13,7 @@ from app.ai.prompts import build_rag_messages
 from app.ai.providers.base import LLMProvider, ProviderError
 from app.ai.providers.ollama import OllamaProvider
 from app.analytics.service import search_phrase_analytics
+from app.analytics.text_processing import tokenize_words
 from app.core.config import get_settings
 from app.search.embeddings import EmbeddingProvider
 from app.search.retrieval import RetrievedPassage, SearchMode, retrieve_passages
@@ -20,6 +21,52 @@ from app.search.retrieval import RetrievedPassage, SearchMode, retrieve_passages
 _QUOTED_PHRASE_RE = re.compile(r"['\"]([^'\"]{2,80})['\"]")
 _QUANT_HINT_RE = re.compile(
     r"\b(how many|count|frequency|occurrences|appear|appears)\b", re.IGNORECASE
+)
+
+_GREETING_EXACT = frozenset(
+    {
+        "hi",
+        "hello",
+        "hey",
+        "greetings",
+        "good morning",
+        "good afternoon",
+        "good evening",
+        "how are you",
+        "how are you doing",
+        "whats up",
+        "what's up",
+        "thanks",
+        "thank you",
+        "bye",
+        "goodbye",
+        "help",
+        "who are you",
+        "what are you",
+        "what can you do",
+    }
+)
+_GREETING_TOKENS = frozenset(
+    {
+        "hi",
+        "hello",
+        "hey",
+        "morning",
+        "afternoon",
+        "evening",
+        "thanks",
+        "thank",
+        "you",
+        "bye",
+        "goodbye",
+        "how",
+        "are",
+        "today",
+        "there",
+        "please",
+        "ok",
+        "okay",
+    }
 )
 
 
@@ -35,6 +82,62 @@ class RagResponse:
     insufficient_evidence: bool
     provider: str
     model: str
+
+
+def is_greeting_or_chitchat(question: str) -> bool:
+    """Detect casual greetings or conversational small talk unrelated to biblical text research."""
+    cleaned = re.sub(r"[^\w\s']", " ", question.lower()).strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    if not cleaned:
+        return True
+    if cleaned in _GREETING_EXACT:
+        return True
+    tokens = cleaned.split()
+    if len(tokens) <= 5 and all(t in _GREETING_TOKENS for t in tokens):
+        return True
+    return False
+
+
+def _greeting_reply(edition_code: str) -> str:
+    return (
+        f"Hello. I am the BibliaX Biblical Text Research Assistant (active edition: {edition_code}). "
+        "Ask a passage, word/phrase, thematic, or comparative research question—for example:\n"
+        "- \"What does Genesis 1:1-3 say?\"\n"
+        "- \"How many times does 'in the beginning' appear in WEB?\"\n"
+        "- \"Which passages discuss wisdom and knowledge?\"\n"
+        "- \"Compare how Genesis 1 and John 1 describe light.\""
+    )
+
+
+def _has_sufficient_evidence(
+    question: str,
+    passages: list[RetrievedPassage],
+    analytics_note: str | None,
+) -> bool:
+    """Guard against weak vector-only matches on out-of-corpus topics."""
+    if analytics_note:
+        return True
+    if not passages:
+        return False
+
+    has_reference_or_lexical = any(
+        p.match_type in ("reference", "lexical", "hybrid") for p in passages
+    )
+    if has_reference_or_lexical:
+        return True
+
+    # Pure semantic fallback: require stronger cosine similarity and non-trivial content overlap
+    max_sem = max((p.semantic_score or 0.0) for p in passages)
+    if max_sem < 0.67:
+        return False
+
+    q_terms = set(tokenize_words(question, exclude_stopwords=True))
+    if not q_terms:
+        return False
+    corpus_tokens: set[str] = set()
+    for p in passages:
+        corpus_tokens.update(tokenize_words(p.text_clean, exclude_stopwords=True))
+    return len(q_terms & corpus_tokens) > 0 or max_sem >= 0.72
 
 
 def _maybe_build_analytics_context(
@@ -124,28 +227,46 @@ class ResearchAssistantService:
         mode: SearchMode = "hybrid",
         top_k: int | None = None,
     ) -> RagResponse:
+        settings = get_settings()
+        ed_code = (edition_code or settings.default_edition).strip().upper()
+
+        if is_greeting_or_chitchat(question):
+            return RagResponse(
+                question=question,
+                edition_code=ed_code,
+                answer=_greeting_reply(ed_code),
+                evidence=[],
+                citations=[],
+                unverified_citations=[],
+                analytics_context=None,
+                insufficient_evidence=False,
+                provider="bibliax-router",
+                model="intent-guard",
+            )
+
         ed_code, passages, analytics_note = self.retrieve_evidence(
             db,
             question=question,
-            edition_code=edition_code,
+            edition_code=ed_code,
             book_code=book_code,
             chapter=chapter,
             mode=mode,
             top_k=top_k,
         )
 
-        if not passages and not analytics_note:
+        if not _has_sufficient_evidence(question, passages, analytics_note):
             return RagResponse(
                 question=question,
                 edition_code=ed_code,
                 answer=(
                     f"Insufficient retrieved evidence in {ed_code} to answer this question. "
-                    "Ensure the corpus embeddings are generated or try broader biblical terms."
+                    "BibliaX only answers from verified biblical text and analytics in the loaded corpus; "
+                    "no matching passages were found for those terms."
                 ),
                 evidence=[],
                 citations=[],
                 unverified_citations=[],
-                analytics_context=None,
+                analytics_context=analytics_note,
                 insufficient_evidence=True,
                 provider=self.provider.provider_name,
                 model=self.provider.model_name,
@@ -196,11 +317,36 @@ class ResearchAssistantService:
         def _sse(event: str, data: dict[str, Any]) -> str:
             return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
+        settings = get_settings()
+        ed_code = (edition_code or settings.default_edition).strip().upper()
+
+        if is_greeting_or_chitchat(question):
+            yield _sse(
+                "evidence",
+                {
+                    "edition_code": ed_code,
+                    "provider": "bibliax-router",
+                    "model": "intent-guard",
+                    "analytics_context": None,
+                    "evidence": [],
+                },
+            )
+            yield _sse("token", {"text": _greeting_reply(ed_code)})
+            yield _sse(
+                "done",
+                {
+                    "insufficient_evidence": False,
+                    "citations": [],
+                    "unverified_citations": [],
+                },
+            )
+            return
+
         try:
             ed_code, passages, analytics_note = self.retrieve_evidence(
                 db,
                 question=question,
-                edition_code=edition_code,
+                edition_code=ed_code,
                 book_code=book_code,
                 chapter=chapter,
                 mode=mode,
@@ -209,6 +355,9 @@ class ResearchAssistantService:
         except (LookupError, ValueError) as exc:
             yield _sse("error", {"detail": str(exc)})
             return
+
+        sufficient = _has_sufficient_evidence(question, passages, analytics_note)
+        visible_evidence = passages if sufficient else []
 
         serialized_evidence = [
             {
@@ -229,7 +378,7 @@ class ResearchAssistantService:
                 "match_type": p.match_type,
                 "citation": p.citation,
             }
-            for p in passages
+            for p in visible_evidence
         ]
 
         yield _sse(
@@ -243,10 +392,11 @@ class ResearchAssistantService:
             },
         )
 
-        if not passages and not analytics_note:
+        if not sufficient:
             msg = (
                 f"Insufficient retrieved evidence in {ed_code} to answer this question. "
-                "Ensure verse embeddings are generated or refine your search terms."
+                "BibliaX only answers from verified biblical text and analytics in the loaded corpus; "
+                "no matching passages were found for those terms."
             )
             yield _sse("token", {"text": msg})
             yield _sse(

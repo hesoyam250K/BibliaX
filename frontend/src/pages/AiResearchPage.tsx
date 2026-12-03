@@ -9,6 +9,7 @@ import {
   Search,
   Send,
   Sparkles,
+  Square,
 } from "lucide-react";
 import { apiClient, ApiError } from "../services/api";
 import { useAsyncData } from "../hooks/useAsyncData";
@@ -159,7 +160,13 @@ export function AiResearchPage({
               : `Retrieved ${res.total} ranked passages using ${res.mode} retrieval.`,
         }));
       } catch (err) {
-        if (!(err instanceof DOMException && err.name === "AbortError")) {
+        if (err instanceof DOMException && err.name === "AbortError") {
+          updateTurn((t) => ({
+            ...t,
+            status: "complete",
+            answer: t.answer || "Retrieval cancelled by researcher.",
+          }));
+        } else {
           updateTurn((t) => ({
             ...t,
             status: "error",
@@ -218,7 +225,15 @@ export function AiResearchPage({
         controller.signal
       );
     } catch (err) {
-      if (!(err instanceof DOMException && err.name === "AbortError")) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        updateTurn((t) => ({
+          ...t,
+          status: "complete",
+          answer: t.answer
+            ? `${t.answer}\n\n[Generation stopped by researcher.]`
+            : "Generation stopped by researcher. Retrieved passages remain available below.",
+        }));
+      } else {
         updateTurn((t) => ({
           ...t,
           status: "error",
@@ -578,14 +593,25 @@ export function AiResearchPage({
             aria-label="Research question input"
             className="flex-1 bg-lab-bg border border-lab-border focus:border-lab-gold rounded px-3.5 py-2 text-sm text-lab-text placeholder:text-lab-muted/70 focus:outline-none"
           />
-          <button
-            type="submit"
-            disabled={submitting || !questionInput.trim()}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded border border-lab-gold/60 bg-lab-gold-soft text-lab-text hover:bg-lab-gold/20 disabled:opacity-40 transition-colors"
-          >
-            <Send className="h-3.5 w-3.5" />
-            {submitting ? "Working..." : assistantMode === "rag" ? "Ask" : "Search"}
-          </button>
+          {submitting ? (
+            <button
+              type="button"
+              onClick={() => abortRef.current?.abort()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded border border-red-500/50 bg-red-500/10 text-red-300 hover:bg-red-500/20 transition-colors"
+            >
+              <Square className="h-3.5 w-3.5" />
+              Stop
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={!questionInput.trim()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded border border-lab-gold/60 bg-lab-gold-soft text-lab-text hover:bg-lab-gold/20 disabled:opacity-40 transition-colors"
+            >
+              <Send className="h-3.5 w-3.5" />
+              {assistantMode === "rag" ? "Ask" : "Search"}
+            </button>
+          )}
         </form>
       </section>
     </div>

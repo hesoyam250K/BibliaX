@@ -223,3 +223,26 @@ def test_retrieval_semantic_lexical_hybrid_and_edition_isolation(search_db):
         )
         assert len(psa_only) == 1
         assert psa_only[0].chapter_number == 23
+
+        # Explicit scripture reference detection resolves Genesis 1:1-3 directly
+        ref_hits = retrieve_passages(
+            db,
+            query="What does Genesis 1:1-3 say?",
+            edition_code="WEB",
+            mode="hybrid",
+            limit=5,
+            embedder=embedder,
+        )
+        assert [p.verse_label for p in ref_hits[:2]] == ["1", "3"]
+        assert all(p.match_type == "reference" for p in ref_hits[:2])
+
+        # Casual/non-matching terms produce no lexical hits
+        no_lex = retrieve_passages(
+            db,
+            query="quantum computing python",
+            edition_code="WEB",
+            mode="lexical",
+            limit=5,
+            embedder=embedder,
+        )
+        assert no_lex == []

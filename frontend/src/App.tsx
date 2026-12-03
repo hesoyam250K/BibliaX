@@ -1,16 +1,41 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { AppShell } from "./components/layout/AppShell";
 import type { NavSectionId } from "./components/layout/navItems";
+import { Skeleton } from "./components/common/Skeleton";
 import { useTheme } from "./hooks/useTheme";
 import { useAsyncData } from "./hooks/useAsyncData";
 import { apiClient } from "./services/api";
-import { OverviewPage } from "./pages/OverviewPage";
-import { BibleExplorerPage } from "./pages/BibleExplorerPage";
-import { AnalyticsPage } from "./pages/AnalyticsPage";
-import { ConnectionsPage } from "./pages/ConnectionsPage";
-import { AiResearchPage } from "./pages/AiResearchPage";
-import { LibraryPage } from "./pages/LibraryPage";
 import type { PassageTarget } from "./types/api";
+
+const OverviewPage = lazy(() =>
+  import("./pages/OverviewPage").then((m) => ({ default: m.OverviewPage }))
+);
+const BibleExplorerPage = lazy(() =>
+  import("./pages/BibleExplorerPage").then((m) => ({
+    default: m.BibleExplorerPage,
+  }))
+);
+const AnalyticsPage = lazy(() =>
+  import("./pages/AnalyticsPage").then((m) => ({ default: m.AnalyticsPage }))
+);
+const ConnectionsPage = lazy(() =>
+  import("./pages/ConnectionsPage").then((m) => ({ default: m.ConnectionsPage }))
+);
+const AiResearchPage = lazy(() =>
+  import("./pages/AiResearchPage").then((m) => ({ default: m.AiResearchPage }))
+);
+const LibraryPage = lazy(() =>
+  import("./pages/LibraryPage").then((m) => ({ default: m.LibraryPage }))
+);
+
+function PageFallback() {
+  return (
+    <div className="space-y-4 py-4">
+      <Skeleton className="h-24 w-full" />
+      <Skeleton className="h-64 w-full" />
+    </div>
+  );
+}
 
 export function App() {
   const { theme, toggleTheme } = useTheme();
@@ -51,35 +76,37 @@ export function App() {
       theme={theme}
       onToggleTheme={toggleTheme}
     >
-      {activeSection === "overview" && (
-        <OverviewPage editionCode={selectedEdition} onNavigate={setActiveSection} />
-      )}
-      {activeSection === "explorer" && (
-        <BibleExplorerPage
-          editionCode={selectedEdition}
-          targetPassage={explorerTarget}
-          onClearTarget={() => setExplorerTarget(null)}
-        />
-      )}
-      {activeSection === "analytics" && (
-        <AnalyticsPage editionCode={selectedEdition} />
-      )}
-      {activeSection === "connections" && (
-        <ConnectionsPage editionCode={selectedEdition} />
-      )}
-      {activeSection === "ai-research" && (
-        <AiResearchPage
-          editionCode={selectedEdition}
-          onOpenPassage={handleOpenPassageInExplorer}
-        />
-      )}
-      {activeSection === "library" && (
-        <LibraryPage
-          selectedEdition={selectedEdition}
-          onSelectEdition={setSelectedEdition}
-          onNavigate={setActiveSection}
-        />
-      )}
+      <Suspense fallback={<PageFallback />}>
+        {activeSection === "overview" && (
+          <OverviewPage editionCode={selectedEdition} onNavigate={setActiveSection} />
+        )}
+        {activeSection === "explorer" && (
+          <BibleExplorerPage
+            editionCode={selectedEdition}
+            targetPassage={explorerTarget}
+            onClearTarget={() => setExplorerTarget(null)}
+          />
+        )}
+        {activeSection === "analytics" && (
+          <AnalyticsPage editionCode={selectedEdition} />
+        )}
+        {activeSection === "connections" && (
+          <ConnectionsPage editionCode={selectedEdition} />
+        )}
+        {activeSection === "ai-research" && (
+          <AiResearchPage
+            editionCode={selectedEdition}
+            onOpenPassage={handleOpenPassageInExplorer}
+          />
+        )}
+        {activeSection === "library" && (
+          <LibraryPage
+            selectedEdition={selectedEdition}
+            onSelectEdition={setSelectedEdition}
+            onNavigate={setActiveSection}
+          />
+        )}
+      </Suspense>
     </AppShell>
   );
 }

@@ -35,12 +35,34 @@ class OllamaProvider:
         *,
         base_url: str | None = None,
         model: str | None = None,
+        connect_timeout_seconds: float | None = None,
         timeout_seconds: float | None = None,
+        num_predict: int | None = None,
     ) -> None:
         settings = get_settings()
         self.base_url = (base_url or settings.ollama_base_url).rstrip("/")
         self.model_name = model or settings.ollama_model
-        self.timeout_seconds = timeout_seconds or settings.ollama_timeout_seconds
+        self.connect_timeout_seconds = (
+            connect_timeout_seconds
+            if connect_timeout_seconds is not None
+            else settings.ollama_connect_timeout_seconds
+        )
+        self.timeout_seconds = (
+            timeout_seconds
+            if timeout_seconds is not None
+            else settings.ollama_timeout_seconds
+        )
+        self.num_predict = (
+            num_predict if num_predict is not None else settings.ollama_num_predict
+        )
+
+    def _build_timeout(self) -> httpx.Timeout:
+        return httpx.Timeout(
+            connect=self.connect_timeout_seconds,
+            read=self.timeout_seconds,
+            write=10.0,
+            pool=10.0,
+        )
 
     async def health_check(self) -> ProviderHealth:
         try:
@@ -113,10 +135,14 @@ class OllamaProvider:
             "model": self.model_name,
             "messages": [{"role": m.role, "content": m.content} for m in messages],
             "stream": False,
-            "options": {"temperature": temperature},
+            "keep_alive": "15m",
+            "options": {
+                "temperature": temperature,
+                "num_predict": self.num_predict,
+            },
         }
         try:
-            async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+            async with httpx.AsyncClient(timeout=self._build_timeout()) as client:
                 resp = await client.post(f"{self.base_url}/api/chat", json=body)
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
             raise ProviderUnavailableError(
@@ -158,10 +184,14 @@ class OllamaProvider:
             "model": self.model_name,
             "messages": [{"role": m.role, "content": m.content} for m in messages],
             "stream": True,
-            "options": {"temperature": temperature},
+            "keep_alive": "15m",
+            "options": {
+                "temperature": temperature,
+                "num_predict": self.num_predict,
+            },
         }
         try:
-            async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+            async with httpx.AsyncClient(timeout=self._build_timeout()) as client:
                 async with client.stream(
                     "POST", f"{self.base_url}/api/chat", json=body
                 ) as resp:

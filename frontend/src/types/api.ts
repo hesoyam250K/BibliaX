@@ -294,6 +294,7 @@ export interface PhraseAnalysisResponse {
 }
 
 export type RetrievalMode = "hybrid" | "semantic" | "lexical";
+export type MatchType = "reference" | RetrievalMode;
 
 export interface RetrievedPassage {
   verse_id: number;
@@ -310,7 +311,7 @@ export interface RetrievedPassage {
   semantic_score: number | null;
   lexical_score: number | null;
   combined_score: number;
-  match_type: RetrievalMode;
+  match_type: MatchType;
   citation: string;
 }
 

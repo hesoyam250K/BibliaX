@@ -19,7 +19,7 @@ class RetrievedPassageSchema(BaseModel):
     semantic_score: float | None = None
     lexical_score: float | None = None
     combined_score: float
-    match_type: Literal["hybrid", "semantic", "lexical"]
+    match_type: Literal["reference", "hybrid", "semantic", "lexical"]
     citation: str
 
 
@@ -78,7 +78,7 @@ class AiAskRequest(BaseModel):
     book_code: str | None = Field(default=None, min_length=2, max_length=16)
     chapter: int | None = Field(default=None, ge=1)
     mode: Literal["hybrid", "semantic", "lexical"] = "hybrid"
-    top_k: int = Field(default=8, ge=1, le=20)
+    top_k: int | None = Field(default=None, ge=1, le=20)
 
 
 class AiAskResponse(BaseModel):
